@@ -34,6 +34,7 @@ from .mtp import (
     rollback_single_cache,
     snapshot_rotating_kv,
 )
+from .native_ane import probe_ane_topology
 from .native_decode import try_create_native_decode_runner
 from .parser import STOP_IDS, InklingStreamParser
 
@@ -53,8 +54,8 @@ def _clone_cache_list(caches: list[CacheList]) -> list[CacheList]:
         else:
             nkv = GrowingKVCache() if isinstance(kv, GrowingKVCache) else KVCache()
             if kv.keys is not None:
-                nkv.keys = mx.contiguous(kv.keys[..., : kv.offset, :])
-                nkv.values = mx.contiguous(kv.values[..., : kv.offset, :])
+                nkv.keys = mx.array(mx.contiguous(kv.keys[..., : kv.offset, :]))
+                nkv.values = mx.array(mx.contiguous(kv.values[..., : kv.offset, :]))
             nkv.offset = kv.offset
         nconv = ArraysCache(len(conv.cache))
         for i, arr in enumerate(conv.cache):
@@ -270,6 +271,7 @@ class GenRequest:
     use_prefix_cache: bool = True
     stream_queue: Optional[queue.Queue] = None
     done_event: threading.Event = field(default_factory=threading.Event)
+    cancelled: threading.Event = field(default_factory=threading.Event)
     result: dict[str, Any] = field(default_factory=dict)
 
 
@@ -310,11 +312,12 @@ class InklingEngine:
         tokenizer: Any,
         *,
         max_batch: int = 32,
-        prefill_chunk: int = 512,
+        prefill_chunk: int = 1024,
         prefix_cache_gb: float = 4.0,
         max_context: int = 262144,
         drafter: Optional[InklingMTPDrafter] = None,
         spec_draft_k: int = 0,
+        ane_mode: str = "auto",
     ):
         self.model = model
         self.tokenizer = tokenizer
@@ -323,14 +326,36 @@ class InklingEngine:
         self.max_context = max_context
         self.drafter = drafter
         self.spec_draft_k = int(spec_draft_k)
+        self.ane_mode = ane_mode
         self.mtp_total_steps = 0
         self.mtp_total_accepted = 0
         self.user_message_token_id: int = 200000
         self.prefix_cache = PrefixCache(max_bytes=int(prefix_cache_gb * (1 << 30)))
-        self.native_decode = try_create_native_decode_runner(model, max_m=32)
+        self.native_decode = try_create_native_decode_runner(model, max_m=64)
         if self.native_decode is not None and self.drafter is not None:
             if getattr(self.drafter, "_target", None) is model:
                 self.native_decode.attach_mtp(self.drafter)
+
+        self._ane_runner = None
+        if ane_mode == "off":
+            self.ane_info: dict[str, Any] = {"available": False, "mode": "off", "offload": False}
+        else:
+            topo = probe_ane_topology()
+            has_nax = (
+                self.native_decode is not None
+                and getattr(self.native_decode, "lib", None) is not None
+                and mx.device_info().get("architecture", "").startswith("applegpu_g17")
+            )
+            should_offload = bool(topo.get("available")) and (ane_mode == "force" or not has_nax)
+            if should_offload:
+                from .model import attach_ane_prefill
+
+                self._ane_runner = attach_ane_prefill(model, seq_len=384)
+            self.ane_info = {
+                **topo,
+                "mode": ane_mode,
+                "offload": self._ane_runner is not None,
+            }
 
         self._q: queue.Queue[GenRequest] = queue.Queue()
         self._stop_flag = False
@@ -344,6 +369,11 @@ class InklingEngine:
     def stop(self) -> None:
         self._stop_flag = True
         self._worker.join(timeout=5.0)
+        if self._ane_runner is not None:
+            from .model import detach_ane_prefill
+
+            detach_ane_prefill(self.model, self._ane_runner)
+            self._ane_runner = None
         if self.native_decode is not None:
             self.native_decode.close()
             self.native_decode = None
@@ -361,6 +391,24 @@ class InklingEngine:
     def _release_seq_bindings(self, seq: ActiveSeq) -> None:
         if self.native_decode is not None:
             self.native_decode.release_stream_cache(seq.cache, seq.draft_cache, seq.mtp_hidden_buf)
+
+    def _cancel_req(self, req: GenRequest) -> None:
+        if req.done_event.is_set():
+            return
+        if not req.result:
+            req.result = {"error": "cancelled"}
+        if req.stream_queue is not None:
+            req.stream_queue.put(("error", "cancelled"))
+        req.done_event.set()
+
+    def _cancel_seq(self, seq: ActiveSeq) -> None:
+        self._release_seq_bindings(seq)
+        seq.cache = None
+        seq.draft_cache = None
+        seq.draft_hidden = None
+        seq.mtp_hidden_buf = None
+        seq.mtp_cap_hist.clear()
+        self._cancel_req(seq.req)
 
     def _merge_pool_to_batch(self, decoding: list[ActiveSeq]) -> list[CacheList]:
         """Merge unmerged active streams into one batched CacheList stack (`B >= 2` or plain fallback)."""
@@ -388,6 +436,9 @@ class InklingEngine:
                 break
             try:
                 req = self._q.get(timeout=min(rem_t, 0.002))
+                if req.cancelled.is_set():
+                    self._cancel_req(req)
+                    continue
                 pending_prefill.append(
                     ActiveSeq(req=req, cache=None, parser=InklingStreamParser(), t_start=time.perf_counter())
                 )
@@ -400,7 +451,8 @@ class InklingEngine:
         """Snapshot full prompt KV + aligned draft KV into PrefixCache if within budget."""
         ids = seq.req.prompt_ids
         if (
-            not seq.req.use_prefix_cache
+            seq.req.cancelled.is_set()
+            or not seq.req.use_prefix_cache
             or len(ids) < 128
             or seq.cache is None
             or self.prefix_cache._est_trimmed_bytes(seq.cache, seq.draft_cache) > self.prefix_cache.max_bytes
@@ -460,6 +512,9 @@ class InklingEngine:
                     while True:
                         req = self._q.get(timeout=timeout)
                         timeout = 0.0
+                        if req.cancelled.is_set():
+                            self._cancel_req(req)
+                            continue
                         pending_prefill.append(
                             ActiveSeq(
                                 req=req,
@@ -471,6 +526,15 @@ class InklingEngine:
                 except queue.Empty:
                     pass
 
+                if pending_prefill:
+                    kept_pending: list[ActiveSeq] = []
+                    for s in pending_prefill:
+                        if s.req.cancelled.is_set():
+                            self._cancel_seq(s)
+                        else:
+                            kept_pending.append(s)
+                    pending_prefill = kept_pending
+
                 if not pending_prefill and not decoding:
                     continue
 
@@ -478,9 +542,12 @@ class InklingEngine:
                     if not decoding and len(pending_prefill) == 1:
                         try:
                             req2 = self._q.get(timeout=0.002)
-                            pending_prefill.append(
-                                ActiveSeq(req=req2, cache=None, parser=InklingStreamParser(), t_start=time.perf_counter())
-                            )
+                            if req2.cancelled.is_set():
+                                self._cancel_req(req2)
+                            else:
+                                pending_prefill.append(
+                                    ActiveSeq(req=req2, cache=None, parser=InklingStreamParser(), t_start=time.perf_counter())
+                                )
                         except queue.Empty:
                             pass
                     mtp_ready = self._mtp_batch_ready()
@@ -529,7 +596,9 @@ class InklingEngine:
                             done_prefill = self._step_prefill_chunk(seq)
                             if done_prefill:
                                 pending_prefill.pop(0)
-                                if seq.finish_reason is not None:
+                                if seq.req.cancelled.is_set() or seq.finish_reason == "cancelled":
+                                    self._cancel_seq(seq)
+                                elif seq.finish_reason is not None:
                                     self._release_seq_bindings(seq)
                                     self._finish_seq(seq)
                                 else:
@@ -564,6 +633,51 @@ class InklingEngine:
                             self._error_seq(bad, exc)
                     if not decoding:
                         continue
+
+                if decoding and any(s.req.cancelled.is_set() for s in decoding):
+                    if batch_cache is None:
+                        kept_dec: list[ActiveSeq] = []
+                        for s in decoding:
+                            if s.req.cancelled.is_set():
+                                self._cancel_seq(s)
+                            else:
+                                kept_dec.append(s)
+                        decoding = kept_dec
+                        if not decoding:
+                            if self.native_decode is not None:
+                                self.native_decode.clear_cache_binding()
+                            if self.drafter is not None and getattr(self.drafter, "_native_runner", None) is not None:
+                                self.drafter._native_runner.clear_cache_binding()
+                            continue
+                    else:
+                        if inflight_arr is not None:
+                            mx.eval(inflight_arr)
+                        keep_idx: list[int] = []
+                        for i, s in enumerate(decoding):
+                            if s.req.cancelled.is_set():
+                                self._cancel_seq(s)
+                            else:
+                                keep_idx.append(i)
+                        if not keep_idx:
+                            decoding.clear()
+                            batch_cache = None
+                            inflight_arr = None
+                            continue
+                        elif len(keep_idx) == 1 and len(decoding) > 1:
+                            idx_arr = mx.array(keep_idx, dtype=mx.int32)
+                            if inflight_arr is not None:
+                                inflight_arr = mx.contiguous(inflight_arr[idx_arr])
+                            survivor = decoding[keep_idx[0]]
+                            survivor.cache = _extract_row_cache(batch_cache, keep_idx[0])
+                            batch_cache = None
+                            decoding = [survivor]
+                        else:
+                            idx_arr = mx.array(keep_idx, dtype=mx.int32)
+                            if inflight_arr is not None:
+                                inflight_arr = mx.contiguous(inflight_arr[idx_arr])
+                            for cl in batch_cache:
+                                cl.filter(idx_arr)
+                            decoding = [decoding[i] for i in keep_idx]
 
                 if not self._q.empty() and len(decoding) < self.max_batch and inflight_arr is None:
                     continue
@@ -600,7 +714,15 @@ class InklingEngine:
                             self._on_token(seq, tok_id)
                         else:
                             self._step_mtp_single(seq, seq.cache)
-                        if seq.finish_reason is not None:
+                        if seq.req.cancelled.is_set() or seq.finish_reason == "cancelled":
+                            self._cancel_seq(seq)
+                            decoding.clear()
+                            batch_cache = None
+                            if self.native_decode is not None:
+                                self.native_decode.clear_cache_binding()
+                            if self.drafter is not None and getattr(self.drafter, "_native_runner", None) is not None:
+                                self.drafter._native_runner.clear_cache_binding()
+                        elif seq.finish_reason is not None:
                             self._release_seq_bindings(seq)
                             self._finish_seq(seq)
                             decoding.clear()
@@ -633,7 +755,9 @@ class InklingEngine:
                         self._step_mtp_batched(decoding)
                         survivors: list[ActiveSeq] = []
                         for seq in decoding:
-                            if seq.finish_reason is not None:
+                            if seq.req.cancelled.is_set() or seq.finish_reason == "cancelled":
+                                self._cancel_seq(seq)
+                            elif seq.finish_reason is not None:
                                 self._release_seq_bindings(seq)
                                 self._finish_seq(seq)
                             else:
@@ -678,7 +802,13 @@ class InklingEngine:
                                 tok_id = sample_token(logits, seq.req.temperature, seq.req.top_p)
                             seq.next_token = tok_id
                             self._on_token(seq, tok_id)
-                            if seq.finish_reason is not None:
+                            if seq.req.cancelled.is_set() or seq.finish_reason == "cancelled":
+                                self._cancel_seq(seq)
+                                decoding.clear()
+                                batch_cache = None
+                                if self.native_decode is not None:
+                                    self.native_decode.clear_cache_binding()
+                            elif seq.finish_reason is not None:
                                 self._release_seq_bindings(seq)
                                 self._finish_seq(seq)
                                 decoding.clear()
@@ -722,21 +852,37 @@ class InklingEngine:
                             next_ids = [int(v) for v in cur_arr.tolist()]
 
                         keep_indices = []
-                        finished_seqs: list[ActiveSeq] = []
+                        finished_seqs: list[tuple[int, ActiveSeq, bool]] = []
                         for i, (seq, tok_id) in enumerate(zip(decoding, next_ids)):
+                            if seq.req.cancelled.is_set():
+                                seq.finish_reason = "cancelled"
+                                finished_seqs.append((i, seq, True))
+                                continue
                             seq.next_token = tok_id
                             self._on_token(seq, tok_id)
                             if seq.finish_reason is not None:
-                                finished_seqs.append(seq)
+                                finished_seqs.append((i, seq, seq.req.cancelled.is_set() or seq.finish_reason == "cancelled"))
                             else:
                                 keep_indices.append(i)
 
                         if finished_seqs:
                             if next_inflight is not None:
                                 mx.eval(next_inflight)
-                            for fseq in finished_seqs:
-                                self._release_seq_bindings(fseq)
-                                self._finish_seq(fseq)
+                            for idx_row, fseq, was_cancelled in finished_seqs:
+                                if was_cancelled:
+                                    self._cancel_seq(fseq)
+                                else:
+                                    if (
+                                        fseq.cache is None
+                                        and batch_cache is not None
+                                        and fseq.req.use_prefix_cache
+                                        and fseq.parser.tool_calls
+                                        and (fseq.finish_reason or "stop") == "stop"
+                                        and self.prefix_cache.max_bytes > 0
+                                    ):
+                                        fseq.cache = _extract_row_cache(batch_cache, idx_row)
+                                    self._release_seq_bindings(fseq)
+                                    self._finish_seq(fseq)
                             if not keep_indices:
                                 decoding.clear()
                                 batch_cache = None
@@ -1010,6 +1156,15 @@ class InklingEngine:
     def _prefill_burst_mtp(self, pending_prefill: list[ActiveSeq], max_admit: int) -> list[ActiveSeq]:
         """Batch-prefill `2..4` requests WITH MTP layer capture, keeping unmerged per-stream caches."""
         seqs = self._drain_burst_queue(pending_prefill, min(4, max_admit))
+        live: list[ActiveSeq] = []
+        for s in seqs:
+            if s.req.cancelled.is_set():
+                self._cancel_seq(s)
+            else:
+                live.append(s)
+        seqs = live
+        if not seqs:
+            return []
         drafter = self.drafter
         assert drafter is not None
         capture_ids = list(drafter.config.target_layer_ids)
@@ -1195,7 +1350,9 @@ class InklingEngine:
 
             unfinished: list[ActiveSeq] = []
             for s in ready_seqs:
-                if s.finish_reason is not None:
+                if s.req.cancelled.is_set() or s.finish_reason == "cancelled":
+                    self._cancel_seq(s)
+                elif s.finish_reason is not None:
                     self._release_seq_bindings(s)
                     self._finish_seq(s)
                 else:
@@ -1213,6 +1370,15 @@ class InklingEngine:
     ) -> tuple[list[ActiveSeq], Optional[list[CacheList]]]:
         """Batch-prefill up to `max_admit` pending requests up to L-1 so all enter decode together."""
         seqs = self._drain_burst_queue(pending_prefill, max_admit)
+        live: list[ActiveSeq] = []
+        for s in seqs:
+            if s.req.cancelled.is_set():
+                self._cancel_seq(s)
+            else:
+                live.append(s)
+        seqs = live
+        if not seqs:
+            return [], None
         try:
             for s in seqs:
                 self._init_seq_cache(s)
@@ -1301,6 +1467,9 @@ class InklingEngine:
 
     def _step_prefill_chunk(self, seq: ActiveSeq) -> bool:
         """Advance prefill by one chunk; returns True when prompt prefill completes and first token is sampled."""
+        if seq.req.cancelled.is_set():
+            seq.finish_reason = "cancelled"
+            return True
         ids = seq.req.prompt_ids
         total = len(ids)
         use_mtp = self.drafter is not None and seq.req.max_tokens >= 3
@@ -1366,6 +1535,9 @@ class InklingEngine:
                 eval_draft_cache(seq.draft_cache)
             _eval_cache(seq.cache)
             seq.prefill_pos = end
+            if seq.req.cancelled.is_set():
+                seq.finish_reason = "cancelled"
+                return True
             if split_for_prefix and seq.req.use_prefix_cache:
                 self.prefix_cache.put(tuple(ids[:end]), seq.cache, draft_cache=seq.draft_cache)
                 seq.prefix_saved = True
@@ -1395,6 +1567,9 @@ class InklingEngine:
             first_tok = sample_token(logits, seq.req.temperature, seq.req.top_p)
 
         seq.prefill_pos = total
+        if seq.req.cancelled.is_set():
+            seq.finish_reason = "cancelled"
+            return True
         seq.next_token = first_tok
         self._on_token(seq, first_tok)
 
@@ -1410,6 +1585,9 @@ class InklingEngine:
         return True
 
     def _on_token(self, seq: ActiveSeq, tok_id: int) -> None:
+        if seq.req.cancelled.is_set():
+            seq.finish_reason = "cancelled"
+            return
         if seq.t_first_tok is None:
             seq.t_first_tok = time.perf_counter()
 
@@ -1447,6 +1625,40 @@ class InklingEngine:
         elif len(seq.generated_ids) >= seq.req.max_tokens:
             seq.finish_reason = "length"
 
+    def _save_turn_prefix(self, seq: ActiveSeq, finish: str) -> None:
+        """Snapshot post-decode KV + aligned draft KV for multi-turn tool-call continuation."""
+        if (
+            finish != "tool_calls"
+            or not seq.req.use_prefix_cache
+            or seq.req.cancelled.is_set()
+            or seq.cache is None
+            or self.prefix_cache.max_bytes <= 0
+        ):
+            return
+        full_ids = seq.req.prompt_ids + seq.generated_ids
+        offsets = {int(cl.caches[0].offset) for cl in seq.cache}
+        if len(offsets) != 1:
+            return
+        kv_off = next(iter(offsets))
+        if kv_off not in (len(full_ids) - 1, len(full_ids)) or kv_off < 128:
+            return
+        dc_snap = None
+        if self.drafter is not None and seq.draft_cache is not None and seq.draft_hidden is not None:
+            h_parts = [seq.draft_hidden, *seq.mtp_cap_hist]
+            h_pending = h_parts[0] if len(h_parts) == 1 else mx.concatenate(h_parts, axis=1)
+            dc_offsets = {int(c.offset) for c in seq.draft_cache}
+            if len(dc_offsets) == 1:
+                dc_off = next(iter(dc_offsets))
+                need = kv_off - dc_off
+                if need == 0:
+                    dc_snap = clone_draft_cache(seq.draft_cache)
+                elif 0 < need <= int(h_pending.shape[1]):
+                    dc_snap = clone_draft_cache(seq.draft_cache)
+                    self.drafter.prefill_context(h_pending[:, :need, :], dc_snap)
+        if self.prefix_cache._est_trimmed_bytes(seq.cache, dc_snap) > self.prefix_cache.max_bytes:
+            return
+        self.prefix_cache.put(tuple(full_ids[:kv_off]), seq.cache, draft_cache=dc_snap, clone_draft=False)
+
     def _finish_seq(self, seq: ActiveSeq) -> None:
         t_end = time.perf_counter()
         if seq.pending_utf8_ids:
@@ -1464,6 +1676,7 @@ class InklingEngine:
         finish = seq.finish_reason or "stop"
         if seq.parser.tool_calls and finish == "stop":
             finish = "tool_calls"
+        self._save_turn_prefix(seq, finish)
 
         ttft_s = (seq.t_first_tok or t_end) - seq.t_start
         decode_s = max(1e-6, t_end - (seq.t_first_tok or t_end))

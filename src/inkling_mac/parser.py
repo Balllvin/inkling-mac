@@ -160,7 +160,7 @@ def normalize_tools(tools: Any) -> list[dict[str, Any]] | None:
     return out
 
 
-def resolve_reasoning_effort(body: dict[str, Any]) -> str | float:
+def resolve_reasoning_effort(body: dict[str, Any], default: str | float = 0.9) -> str | float:
     raw = body.get("reasoning_effort")
     if raw is None and isinstance(body.get("reasoning"), dict):
         raw = body["reasoning"].get("effort")
@@ -173,7 +173,7 @@ def resolve_reasoning_effort(body: dict[str, Any]) -> str | float:
     if raw is None and body.get("enable_thinking") is False:
         raw = "none"
     if raw is None:
-        return 0.9
+        raw = default
     if isinstance(raw, str):
         key = raw.strip().lower()
         if key in _EFFORT_ALIASES:
@@ -231,20 +231,88 @@ def _partial_suffix_len(buf: str, markers: tuple[str, ...]) -> int:
     return best
 
 
+_RECOVERABLE_TOOL_NAMES = frozenset({
+    "run_code",
+    "bash",
+    "read",
+    "edit",
+    "write",
+    "glob",
+    "grep",
+    "subagent",
+    "skill",
+})
+_LEAKED_TOOL_PREFIX_RE = re.compile(
+    r'\{\s*"name"\s*:\s*"(' + "|".join(sorted(_RECOVERABLE_TOOL_NAMES)) + r')"\s*,\s*"arg(?:s|uments)"\s*:'
+)
+
+
+def _decode_relaxed_json_string(raw: str) -> str:
+    """Decode standard JSON escapes conservatively without crashing on unescaped quotes."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    escapes = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "/": "/", "'": "'"}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n and raw[i + 1] in escapes:
+            out.append(escapes[raw[i + 1]])
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _recover_malformed_code_call(recipient: str, text: str) -> dict[str, Any] | None:
+    """Fallback recovery when model omits escaping inner quotes inside args.code."""
+    m_name = re.search(r'"name"\s*:\s*"([A-Za-z_][A-Za-z0-9_-]*)"', text)
+    name = (m_name.group(1) if m_name else recipient.strip())
+    if not name:
+        return None
+    m_code = re.search(r'"code"\s*:\s*"', text)
+    if not m_code:
+        return None
+    start = m_code.end()
+    candidates = list(re.finditer(r'"\s*,\s*"description"\s*:', text[start:]))
+    if not candidates:
+        candidates = list(re.finditer(r'"\s*,\s*"(?:timeoutMs|timeout)"\s*:', text[start:]))
+    if not candidates:
+        candidates = list(re.finditer(r'"\s*\}\s*(?:\}|$)', text[start:]))
+    if not candidates:
+        return None
+    end_rel = candidates[-1].start()
+    code_raw = text[start : start + end_rel]
+    code = _decode_relaxed_json_string(code_raw)
+    if not code.strip():
+        return None
+    args: dict[str, Any] = {"code": code}
+    tail = text[start + end_rel + 1 :]
+    m_desc = re.search(r'"description"\s*:\s*"([^"]*)"', tail)
+    if m_desc:
+        args["description"] = _decode_relaxed_json_string(m_desc.group(1))
+    m_to = re.search(r'"(timeoutMs|timeout)"\s*:\s*"?(\d+)"?', tail)
+    if m_to:
+        args[m_to.group(1)] = int(m_to.group(2))
+    return {"name": name, "arguments": args}
+
+
 def _parse_invoke_json(recipient: str, payload: str) -> dict[str, Any] | None:
     text = payload.strip()
     if not text:
         return None
+    obj = None
     try:
         obj = json.loads(text)
     except ValueError:
         m = re.search(r"\{.*\}", text, re.DOTALL)
-        if not m:
-            return None
-        try:
-            obj = json.loads(m.group(0))
-        except ValueError:
-            return None
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+            except ValueError:
+                obj = None
+    if obj is None:
+        return _recover_malformed_code_call(recipient, text)
     if not isinstance(obj, dict):
         return None
     name = obj.get("name") or recipient.strip()
@@ -457,6 +525,28 @@ class InklingStreamParser:
                 elif self._state == "seek_header" and not cleaned.startswith("<|"):
                     self._emit_text(cleaned, events)
             self._buf = ""
+        if not self.tool_calls and self.content:
+            matches = list(_LEAKED_TOOL_PREFIX_RE.finditer(self.content))
+            if matches:
+                last_m = matches[-1]
+                tail = self.content[last_m.start() :]
+                recovered = _parse_invoke_json("", tail)
+                if recovered is not None:
+                    self.content = self.content[: last_m.start()].rstrip()
+                    self.malformed = True
+                    idx = len(self.tool_calls)
+                    call_id = f"{self._prefix}{self._next_id}"
+                    self._next_id += 1
+                    wire = {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": recovered["name"],
+                            "arguments": json.dumps(recovered["arguments"], ensure_ascii=False),
+                        },
+                    }
+                    self.tool_calls.append(wire)
+                    events.append({"tool_calls": [{**wire, "index": idx}]})
         self._state = "done"
         return events
 

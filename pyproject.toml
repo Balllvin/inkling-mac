@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "inkling-mlx"
+name = "inkling-mac"
 version = "0.1.0"
-description = "High-throughput MLX and Metal 4 inference engine for Inkling 2 Mini on Apple Silicon"
+description = "High-throughput MLX, Metal 4, and Apple Neural Engine (ANE) inference engine for Inkling 2 Mini on Apple Silicon"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -18,10 +18,11 @@ dependencies = [
 ]
 
 [project.scripts]
-inkling-mlx = "inkling_mlx.cli:main"
+inkling-mac = "inkling_mac.cli:main"
+inkling-mlx = "inkling_mac.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-inkling_mlx = ["native/*.h", "native/*.mm", "native/*.dylib"]
+inkling_mac = ["native/*.h", "native/*.mm", "native/*.dylib"]

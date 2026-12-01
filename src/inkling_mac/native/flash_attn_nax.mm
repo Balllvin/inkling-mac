@@ -36,8 +36,6 @@ struct CachedBuf {
 
 static std::mutex g_cache_mu;
 static std::unordered_map<uintptr_t, CachedBuf> g_buf_cache;
-static uint64_t g_lru_clock = 0;
-static constexpr size_t kMaxCachedBufs = 128;
 
 static double now_ms() {
   using clock = std::chrono::steady_clock;

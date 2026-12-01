@@ -37,5 +37,5 @@ fi
 bash "$ROOT/scripts/build_native.sh"
 
 if [ "${DOWNLOAD_MODEL:-0}" = "1" ]; then
-  "$VENV_DIR/bin/inkling-mlx" download --local-dir "${MODEL_DIR:-$HOME/models/Inkling-2-Mini}"
+  "$VENV_DIR/bin/inkling-mac" download --local-dir "${MODEL_DIR:-$HOME/models/Inkling-2-Mini}"
 fi
