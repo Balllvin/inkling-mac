@@ -2,7 +2,7 @@
 """Numerical verification & head-to-head benchmark for Metal 4.0 NAX Zero-Mask FlashAttention.
 
 Verifies parity (max_abs_err <= 2e-3 BF16 tolerance) against Inkling 2's
-`relative_attention_nax` in `inkling_mlx.kernels` across:
+`relative_attention_nax` in `inkling_mac.kernels` across:
   - SWA (window=1024, R=1024): (L=256, S=1024), (L=1024, S=2048), ragged key_start,
     all-masked-except-sink rows, non-aligned tail (L=137, S=701), non-contiguous KV slice,
     HQ=48/HKV=8 GQA, bfloat16 sinks, and fused gate_raw sigmoid multiply.
@@ -32,13 +32,13 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from inkling_mlx.kernels import (
+from inkling_mac.kernels import (
     bf16_sigmoid_mul,
     relative_attention_fused_rel,
     relative_attention_nax,
 )
 
-LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mlx" / "native" / "libinkling_flash_attn.dylib"
+LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mac" / "native" / "libinkling_flash_attn.dylib"
 
 
 class InklingFlashAttnDesc(ctypes.Structure):

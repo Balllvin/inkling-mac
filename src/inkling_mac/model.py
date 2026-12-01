@@ -465,6 +465,27 @@ class Attention(nn.Module):
                 out = (
                     out.astype(mx.float32) * mx.sigmoid(gate_raw.astype(mx.float32))
                 ).astype(x.dtype)
+        ane_runner = getattr(self, "_ane_runner", None)
+        ane_handle = getattr(self, "_ane_o_handle", -1)
+        ane_split_s = getattr(self, "_ane_o_seq", 0)
+        if (
+            ane_runner is not None
+            and ane_handle >= 0
+            and ane_split_s > 0
+            and b == 1
+            and length >= 256
+            and out.dtype == mx.bfloat16
+            and not hasattr(self.o_proj, "lora_a")
+        ):
+            flat = out.reshape(length, -1)
+            take = min(ane_split_s, length // 2)
+            gpu_rows = length - take
+            kept = ane_runner.submit_async(ane_handle, flat[gpu_rows:])
+            yg = flat[:gpu_rows] @ self.o_proj.weight.T
+            mx.eval(yg)
+            ya = ane_runner.wait_async(ane_handle, take, self.o_proj.weight.shape[0])
+            _ = kept
+            return mx.concatenate([yg, ya], axis=0).reshape(b, length, -1)
         return self.o_proj(out)
 
     def _decode_attention_b1(self, x, q, k, v, r, kv):
@@ -1358,3 +1379,29 @@ def load_model(
 
     tokenizer = AutoTokenizer.from_pretrained(str(path), trust_remote_code=False, local_files_only=True)
     return lm, tokenizer, cfg
+
+
+def attach_ane_prefill(lm: LanguageModel, seq_len: int = 384):
+    """Compile and attach ANE FP16 conv1x1 sessions for attention o_proj prefill offload."""
+    from .native_ane import AneLinearRunner
+
+    runner = AneLinearRunner()
+    if not runner.available:
+        return None
+    layers = [layer.self_attn for layer in lm.model.layers]
+    handles = runner.register_batch([(sa.o_proj.weight, seq_len) for sa in layers])
+    for sa, h in zip(layers, handles):
+        object.__setattr__(sa, "_ane_runner", runner if h >= 0 else None)
+        object.__setattr__(sa, "_ane_o_handle", int(h))
+        object.__setattr__(sa, "_ane_o_seq", int(seq_len))
+    return runner
+
+
+def detach_ane_prefill(lm: LanguageModel, runner: Any = None) -> None:
+    for layer in lm.model.layers:
+        sa = layer.self_attn
+        object.__setattr__(sa, "_ane_runner", None)
+        object.__setattr__(sa, "_ane_o_handle", -1)
+        object.__setattr__(sa, "_ane_o_seq", 0)
+    if runner is not None:
+        runner.close()

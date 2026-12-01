@@ -1,21 +1,21 @@
-# Agent Instructions — inkling-mlx
+# Agent Instructions — inkling-mac
 
-Use this file when building, testing, editing, or serving `inkling-mlx` on Apple Silicon.
+Use this file when building, testing, editing, or serving `inkling-mac` on Apple Silicon.
 
-Targets **Apple M5 (`Apple10` / Metal 4 NAX on macOS 26+, >= 32 GB unified RAM; tested on Apple M5 Pro 64 GB)** for full native throughput. On older M1–M4 Macs or `< macOS 26`, pass `--skip-build` to `inkling-mlx serve` to fall back to the pure MLX + Metal 3.1 path (untested on M1–M4); see [README.md](README.md#chip-compatibility--porting-guide) for fork instructions.
+Targets **Apple M5 (`Apple10` / Metal 4 NAX on macOS 26+, >= 32 GB unified RAM; tested on Apple M5 Pro 64 GB)** for full native throughput. On older M1–M4 Macs or `< macOS 26`, pass `--skip-build` to `inkling-mac serve` to fall back to the pure MLX + Metal 3.1 path (untested on M1–M4); `mtp_draft_runner.mm` uses Metal 3.2 (`MTLLanguageVersion3_2`) so the pure SIMT MTP runner compiles on M1–M4 as well as M5. See [README.md](README.md#chip-compatibility--porting-guide) for fork instructions.
 
 ## Repository Layout
 
-- `src/inkling_mlx/`: Python package implementing the model (`model.py`, `config.py`), fused Metal MLX ops (`kernels.py`, `moe_kernels.py`, `fused.py`), built-in MTP drafter (`mtp.py`), zero-copy native ctypes wrappers (`native_decode.py`, `native_mtp.py`), continuous-batching scheduler & HTTP server (`engine.py`, `serve.py`, `parser.py`, `cli.py`).
-- `src/inkling_mlx/native/`: Standalone Objective-C++ & Metal 4 runners (`decode_runner.{h,mm}`, `flash_attn_nax.{h,mm}`, `mtp_draft_runner.{h,mm}`, `prefill_moe_nax.{h,mm}`).
+- `src/inkling_mac/`: Python package implementing the model (`model.py`, `config.py`), fused Metal MLX ops (`kernels.py`, `moe_kernels.py`, `fused.py`), built-in MTP drafter (`mtp.py`), zero-copy native ctypes wrappers (`native_decode.py`, `native_mtp.py`, `native_ane.py`), continuous-batching scheduler & HTTP server (`engine.py`, `serve.py`, `parser.py`, `cli.py`).
+- `src/inkling_mac/native/`: Standalone Objective-C++, Metal, and Apple Neural Engine (ANE) runners (`decode_runner.{h,mm}`, `flash_attn_nax.{h,mm}`, `mtp_draft_runner.{h,mm}` using Metal 3.2 for M1–M4 compatibility, `prefill_moe_nax.{h,mm}`, `ane_runtime.{h,mm}`, `ane_prefill.{h,mm}`).
 - `scripts/`: `build_native.sh` and `setup.sh`.
-- `tests/`: Synthetic engine and native Metal kernel test suites (`test_engine.py`, `test_decode_runner.py`, `test_flash_attn.py`, `test_prefill_moe.py`, `test_mtp_draft.py`).
+- `tests/`: Synthetic engine and native Metal kernel test suites (`test_engine.py`, `test_decode_runner.py`, `test_flash_attn.py`, `test_prefill_moe.py`, `test_mtp_draft.py`, `test_adapter.py`, `test_parser_tool_recovery.py`, `test_round2_fixes.py`).
 - `skills/mlx-apple-silicon-inference/SKILL.md`: Apple Silicon MLX & Metal 4 optimization playbook.
 
 ## Build, Test, and Serve Commands
 
-- Build all 4 Metal 4 `.dylib` libraries (`0` warnings required):
-  `bash scripts/build_native.sh` (or `inkling-mlx build`)
+- Build all native `.dylib` libraries (`libinkling_decode.dylib`, `libinkling_flash_attn.dylib`, `libinkling_mtp_draft.dylib`, `libinkling_prefill_moe.dylib`, and `libinkling_ane.dylib`; `0` warnings required):
+  `bash scripts/build_native.sh` (or `inkling-mac build`)
 - Run unit and server SSE tests (synthetic, fast):
   `PYTHONPATH=src python -m unittest tests/test_engine.py -v`
 - Run native FlashAttention, NAX Prefill MoE, and MTP draft parity suites:
@@ -24,9 +24,9 @@ Targets **Apple M5 (`Apple10` / Metal 4 NAX on macOS 26+, >= 32 GB unified RAM; 
   `PYTHONPATH=src python tests/test_mtp_draft.py`
 - Run full native decode/verify/batched-MTP parity checks (`test_decode_runner.py`).
 - Download weights from Hugging Face:
-  `inkling-mlx download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini`
+  `inkling-mac download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini`
 - Start OpenAI-compatible server:
-  `inkling-mlx serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095`
+  `inkling-mac serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095`
 
 ## Immutable Invariants
 

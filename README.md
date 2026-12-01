@@ -1,20 +1,23 @@
-# inkling-mlx
+# inkling-mac
 
-**Fast local inference for [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on Apple Silicon (MLX + Metal 4).**
+**Fast local inference for [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on Apple Silicon (MLX + Metal 4 + Apple Neural Engine).**
 
-- **GitHub (Code & Native Metal 4 Engine):** [`github.com/Balllvin/inkling-mlx`](https://github.com/Balllvin/inkling-mlx)
+*(Formerly `inkling-mlx` — renamed to **`inkling-mac`**; the `inkling-mlx` CLI entry point remains as a compatibility alias.)*
+
+- **GitHub (Code & Native Metal 4 / ANE Engine):** [`github.com/Balllvin/inkling-mac`](https://github.com/Balllvin/inkling-mac)
 - **Hugging Face (Model Card & Setup Mirror):** [`huggingface.co/balllvin/Inkling-2-Mini-MLX`](https://huggingface.co/balllvin/Inkling-2-Mini-MLX)
 - **Base Weights (Apache 2.0):** [`huggingface.co/thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
-- **BS Code / DeepSeek Harness Adapter:** [`huggingface.co/balllvin/BS-0.5-Mini`](https://huggingface.co/balllvin/BS-0.5-Mini) — optimized for [`Balllvin/BS`](https://github.com/Balllvin/BS) (`bscode`) and DeepSeek Harness PTC mode (agent teamwork on or off); pass `--adapter balllvin/BS-0.5-Mini` to `inkling-mlx serve` on Apple Silicon / MLX, or pair [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on non-MLX hosts.
+- **BS Code / DeepSeek Harness Adapter:** [`huggingface.co/balllvin/BS-0.5-Mini`](https://huggingface.co/balllvin/BS-0.5-Mini) — optimized for [`Balllvin/BS`](https://github.com/Balllvin/BS) (`bscode`) and DeepSeek Harness PTC mode (agent teamwork on or off); pass `--adapter balllvin/BS-0.5-Mini` to `inkling-mac serve` on Apple Silicon / MLX, or pair [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on non-MLX hosts.
 - **Included Optimization Playbook:** [`skills/mlx-apple-silicon-inference/SKILL.md`](skills/mlx-apple-silicon-inference/SKILL.md)
+- **Third-Party Attribution:** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — ANE runtime (`ane_runtime.{h,mm}`, `ane_prefill.{h,mm}`, `native_ane.py`) adapted from [`paoloanzn/ane-native`](https://github.com/paoloanzn/ane-native) (Paolo Anzani).
 
 ---
 
-## Why `inkling-mlx`?
+## Why `inkling-mac`?
 
 Standard Mac runners lose massive performance on `Inkling-2-Mini` due to its **3-pass looped architecture (48 layer visits per token)**, **mixed NVFP4 + MXFP8 experts**, **unbounded GPU command buffer flushes**, **multi-GB prefill attention masks**, and **unused built-in speculative drafter**.
 
-`inkling-mlx` runs the **exact unmodified `thinkingmachines/Inkling-2-Mini` checkpoint** — same **3 loop passes**, same **unquantized 256k BF16 KV cache**, same **NVFP4 / MXFP8 / BF16 precision**, and the built-in **`mtp.safetensors` drafter** — with custom Metal 4 and MLX kernels behind an OpenAI-compatible HTTP/SSE API (`/v1/chat/completions`, `/v1/models`, `/health`):
+`inkling-mac` runs the **exact unmodified `thinkingmachines/Inkling-2-Mini` checkpoint** — same **3 loop passes**, same **unquantized 256k BF16 KV cache**, same **NVFP4 / MXFP8 / BF16 precision**, and the built-in **`mtp.safetensors` drafter** — with custom Metal 4, Apple Neural Engine (ANE), and MLX kernels behind an OpenAI-compatible HTTP/SSE API (`/v1/chat/completions`, `/v1/models`, `/health`):
 
 - **Up to `4.6x` faster single-agent output (`120 tok/s`):** Unifies GPU draft + verify + rejection sampling into a single Metal command buffer with zero accuracy loss (`100%` byte-identical greedy output).
 - **Up to `3.0x` faster for 1–4 concurrent local agents (`117.7 tok/s`):** Built specifically for real local multi-agent workflows (`B=1..4`) without cloud API costs.
@@ -44,13 +47,13 @@ Standard Mac runners lose massive performance on `Inkling-2-Mini` due to its **3
 
 #### Model Weights
 
-`inkling-mlx` downloads and runs Thinking Machines Lab's official [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) checkpoint unmodified (`~20.2 GB` download, **`>= 25 GB` free SSD space** recommended):
+`inkling-mac` downloads and runs Thinking Machines Lab's official [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) checkpoint unmodified (`~20.2 GB` download, **`>= 25 GB` free SSD space** recommended):
 
 - `model-00001-of-00001.safetensors` (`~19.53 GB`, mixed NVFP4 / MXFP8 / BF16 weights)
 - `mtp.safetensors` (`~0.64 GB`, built-in 3-layer speculative drafter)
 - `config.json` and tokenizer files
 
-Fetch it explicitly into `~/models/Inkling-2-Mini` via `inkling-mlx download`, or pass `--model thinkingmachines/Inkling-2-Mini` directly to `inkling-mlx serve` for automatic download and caching. *(Note: text generation and OpenAI tool calling are supported; the vision encoder is not wired into this MLX server.)*
+Fetch it explicitly into `~/models/Inkling-2-Mini` via `inkling-mac download`, or pass `--model thinkingmachines/Inkling-2-Mini` directly to `inkling-mac serve` for automatic download and caching. *(Note: text generation and OpenAI tool calling are supported; the vision encoder is not wired into this MLX server.)*
 
 #### Unified RAM Tiers
 
@@ -72,40 +75,40 @@ Fetch it explicitly into `~/models/Inkling-2-Mini` via `inkling-mlx download`, o
 Copy and paste this prompt into any coding agent on an Apple Silicon Mac:
 
 ```text
-Set up and verify `inkling-mlx` on this Mac:
+Set up and verify `inkling-mac` on this Mac:
 1. Check hardware and memory (`system_profiler SPHardwareDataType`): confirm Apple Silicon with >= 32 GB unified RAM (64 GB recommended). Confirm whether this Mac has an Apple M5-family chip and macOS 26+ with Xcode Command Line Tools installed.
-2. Clone `https://github.com/Balllvin/inkling-mlx` (or `https://huggingface.co/balllvin/Inkling-2-Mini-MLX`) and `cd` into it.
-3. Run `bash scripts/setup.sh` (or create a Python 3.11–3.13 venv, `pip install -e .`, and run `bash scripts/build_native.sh` on Apple M5 / macOS 26+). On older M1–M4 Macs or < macOS 26, skip building the Metal 4 dylibs and use `--skip-build` (MLX fallback, see README Compatibility section).
-4. Download `thinkingmachines/Inkling-2-Mini` from Hugging Face into `~/models/Inkling-2-Mini` using `.venv/bin/inkling-mlx download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini` (skip if `config.json`, `model-00001-of-00001.safetensors`, and `mtp.safetensors` are already present).
+2. Clone `https://github.com/Balllvin/inkling-mac` (or `https://huggingface.co/balllvin/Inkling-2-Mini-MLX`) and `cd` into it.
+3. Run `bash scripts/setup.sh` (or create a Python 3.11–3.13 venv, `pip install -e .`, and run `bash scripts/build_native.sh` on Apple Silicon / macOS 26+). On older M1–M4 Macs, `libinkling_decode.dylib` and `libinkling_mtp_draft.dylib` fall back gracefully to SIMT while `libinkling_ane.dylib` accelerates ANE prefill offload (`--ane-mode auto`).
+4. Download `thinkingmachines/Inkling-2-Mini` from Hugging Face into `~/models/Inkling-2-Mini` using `.venv/bin/inkling-mac download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini` (skip if `config.json`, `model-00001-of-00001.safetensors`, and `mtp.safetensors` are already present).
 5. Run the verification suite:
-   - `.venv/bin/python -m unittest tests/test_engine.py -v`
+   - `.venv/bin/python -m unittest tests/test_engine.py tests/test_adapter.py tests/test_parser_tool_recovery.py tests/test_round2_fixes.py tests/test_ane_runtime.py -v`
    - On Apple M5 / macOS 26+ after `build_native.sh` succeeds:
      - `.venv/bin/python tests/test_flash_attn.py`
      - `.venv/bin/python tests/test_prefill_moe.py`
      - `.venv/bin/python tests/test_mtp_draft.py`
-6. Start the OpenAI-compatible server on `127.0.0.1:8095` via `.venv/bin/inkling-mlx serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095` (add `--skip-build` on non-M5 / < macOS 26, and `--no-mtp --cache-limit-gb 2.0` if unified RAM is 32 GB) and wait until `http://127.0.0.1:8095/health` reports `"ready": true`.
+6. Start the OpenAI-compatible server on `127.0.0.1:8095` via `.venv/bin/inkling-mac serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095` (add `--skip-build` on `< macOS 26`, `--no-ane` to disable ANE, and `--no-mtp --cache-limit-gb 2.0` if unified RAM is 32 GB) and wait until `http://127.0.0.1:8095/health` reports `"ready": true`.
 7. Send one test request to `http://127.0.0.1:8095/v1/chat/completions` and report the `/health` JSON, completion text, usage, and throughput metrics.
 ```
 
 ### Manual Setup & Serving
 
 ```bash
-git clone https://github.com/Balllvin/inkling-mlx.git
-cd inkling-mlx
+git clone https://github.com/Balllvin/inkling-mac.git
+cd inkling-mac
 
-# One-shot setup (Apple M5 + macOS 26+): creates .venv, installs inkling-mlx, compiles Metal 4 .dylibs, and downloads weights
+# One-shot setup (Apple Silicon + macOS 26+): creates .venv, installs inkling-mac, compiles native Metal 4 + ANE .dylibs
 DOWNLOAD_MODEL=1 bash scripts/setup.sh
 
 # Or step by step
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
-inkling-mlx build          # Requires Apple M5 + macOS 26+ (omit on M1-M4 / < macOS 26 and pass --skip-build below)
-inkling-mlx download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini
+inkling-mac build          # Compiles Metal 4 + ANE dylibs (falls back automatically if NAX unavailable)
+inkling-mac download --repo thinkingmachines/Inkling-2-Mini --local-dir ~/models/Inkling-2-Mini
 
 # Serve OpenAI-compatible API (auto-downloads from HF if passed a repo ID)
-inkling-mlx serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095
+inkling-mac serve --model ~/models/Inkling-2-Mini --host 127.0.0.1 --port 8095
 # On 32 GB Macs: add --no-mtp --cache-limit-gb 2.0
-# On M1-M4 / < macOS 26: add --skip-build
+# ANE options: --ane-mode auto|force|off or --no-ane (default auto: GPU NAX on M5, ANE offload on M1-M4)
 ```
 
 Example request:
@@ -189,24 +192,24 @@ Because `inkling-mlx` keeps all released weights (`NVFP4` / `MXFP8` / `BF16`), a
 
 ## Deep Technical Details: How the Optimizations Work
 
-Stock MLX hits four bottlenecks on `Inkling-2-Mini`: ~10 GPU command-buffer flushes per token (`max_ops_per_cb = 50`), redundant expert loads / `4.3x` `SwitchGLU` sorting cliffs across batch sizes, repeated `lm_head` reads at batching, and multi-GB attention masks + unbatched conv/norm dispatches during prefill. `inkling-mlx` solves each stage without sacrificing numerical fidelity:
+Stock MLX hits four bottlenecks on `Inkling-2-Mini`: ~10 GPU command-buffer flushes per token (`max_ops_per_cb = 50`), redundant expert loads / `4.3x` `SwitchGLU` sorting cliffs across batch sizes, repeated `lm_head` reads at batching, and multi-GB attention masks + unbatched conv/norm dispatches during prefill. `inkling-mac` solves each stage without sacrificing numerical fidelity:
 
-1. **Single-Command-Buffer Native Metal 4 Decode (`src/inkling_mlx/native/decode_runner.mm`)**:
+1. **Single-Command-Buffer Native Metal 4 Decode (`src/inkling_mac/native/decode_runner.mm`)**:
    - Executes all `48` layer visits (embedding, RMSNorm, attention/MLP depth residuals, message gates, packed QKV/gate, causal `ShortConv`, chronological `ring_idx` split-K GQA, FP32 MoE routing, NVFP4/MXFP8 experts, `lm_head`, and greedy `head_argmax`) inside **one `MTLCommandBuffer`** (`MTLDispatchTypeSerial`) via zero-copy `16 KB` page-aligned `MTLBuffer` wrappers.
    - Eliminates `~5–8 ms` per step of Python graph-building and command-buffer flush latency.
 2. **Unified `B=1..4` GPU-Accept MTP Speculative Decoding (`decode_runner.mm` + `mtp_draft_runner.mm`)**:
    - Runs the built-in 3-layer DSpark + folded FP64 `MarkovHead` drafter (`mtp.safetensors`, `636 MB`) in a single native Metal CB, then verifies `sum(K_i + 1) <= 32` draft tokens across `1..4` unmerged concurrent streams in a single target verify CB — running greedy or exact Leviathan rejection sampling on the GPU, committing/rolling back target KV + draft KV + `ShortConv` states, and capturing target hidden states with **zero intermediate CPU waits**.
    - Automatically triggers Metal 4 Neural Accelerator (NAX) batched kernels at `M >= 9`, caps adaptive `K <= 5` for `B >= 3` to bound verification tile cost, uses an adaptive cooldown burst (`ema_acc < 1.65`) when speculation efficiency dips on `B=1`, and seamlessly transitions to `BatchKVCache` continuous batching when `B >= 5`.
-3. **Regime-Specialized Quantized MoE Kernels (`src/inkling_mlx/moe_kernels.py` & `native/prefill_moe_nax.mm`)**:
+3. **Regime-Specialized Quantized MoE Kernels (`src/inkling_mac/moe_kernels.py` & `native/prefill_moe_nax.mm`)**:
    - **`M = 1..2`**: Direct 1-expert-per-threadgroup kernel (`moe_m1_experts`) with inline `dot8_nvfp4` (`97–99%` DRAM bandwidth).
    - **`M = 3..112`**: Zero-spill compact `(tile_expert, tile_t0)` tile-table grouped kernel (`moe_grouped_tiles`) using `#pragma unroll` scalar accumulators (removing LLVM stack spills), vectorized `uint4` loads, and a `256`-entry `half2` E2M1 LUT (`72–89%` DRAM BW, `0.00e+00` batch invariance across `M`, reads `lm_head` only once per step).
    - **`M >= 128`**: Metal 4.0 NAX (`mpp::tensor_ops::matmul2d`) double-buffered grouped MoE with GPU radix bucketing, indirect dispatch, and a fused 64-channel 128B-aligned combine+residual dispatch (`21.9–27.1 TFLOP/s`).
-4. **Metal 4.0 NAX Zero-Mask FlashAttention (`src/inkling_mlx/native/flash_attn_nax.mm`)**:
+4. **Metal 4.0 NAX Zero-Mask FlashAttention (`src/inkling_mac/native/flash_attn_nax.mm`)**:
    - Computes causal bounds, sliding window (`w=1024`), and ragged per-sequence `key_start` arithmetically inside tiles, avoiding `107 GB` of dense mask traffic at `16k` context and scaling cleanly to `256k`.
    - Computes hardware NAX Toeplitz relative attention bias (`16x32x16`) and exact FP32 query-dependent sinks directly in online softmax (`3.6x` faster SWA, `2.5x` faster `16k` global).
 5. **`MTLMathModeSafe` Occupancy & Exact Numerical Parity**:
    - Compiling decode/MoE/MTP compute pipelines with `MTLMathModeSafe` disables floating-point reassociation on Apple M5 (`applegpu_g17s`), cutting live register pressure and boosting SIMD occupancy (`11–29%` speedup) while preserving `0.00e+00` BF16 bit-exactness.
-6. **Memory, Prefix Sharing & macOS VM Safety (`src/inkling_mlx/engine.py`, `native_decode.py`, `native_mtp.py`)**:
+6. **Memory, Prefix Sharing & macOS VM Safety (`src/inkling_mac/engine.py`, `native_decode.py`, `native_mtp.py`)**:
    - Shares long system-prompt prefixes (`>= 128` tokens) across concurrent burst arrivals (`~93%` cache hit rate on multi-turn tool trajectories), pre-allocates `GrowingKVCache` cleanly with `--cache-limit-gb 4.0`, checks `PrefixCache` byte limits **before** cloning `> 8 GB` `256k` KV caches (`-12.5 GB` peak spike eliminated), never caches VA-keyed mutable `MTLBuffer` wrappers across MLX frees, and validates object `is` identity alongside `id()` to defeat CPython LIFO freelist aliasing.
 
 ---
@@ -251,51 +254,40 @@ Total DRAM read per plain `B=1` decode step = **`5.493 GB` active weights + KV b
 
 ---
 
-## Chip Compatibility & Porting Guide
+## Chip Compatibility, ANE Integration & M1–M4 Support
 
-This engine is **built and tuned specifically for Apple M5** (`Apple10` GPU family: M5, M5 Pro, M5 Max, M5 Ultra) and has **only been tested on Apple M5 Pro (`Mac17,9`, 20-core GPU, 64 GB unified RAM, macOS 26.5.1)**.
+`inkling-mac` targets all **Apple Silicon Macs** (`M1` through `M5`):
 
-### Why Older M-Series Chips (M1 / M2 / M3 / M4) Are Not Natively Supported Out of the Box
-
-| Subsystem | Apple M5 (`Apple10`, macOS 26+) | Apple M1 / M2 / M3 / M4 (`Apple7`–`Apple9`) | Why |
+| Subsystem | Apple M5 (`Apple10`, macOS 26+) | Apple M1 / M2 / M3 / M4 (`Apple7`–`Apple9`) | Notes |
 |---|---|---|---|
-| **Metal 4.0 NAX FlashAttention** (`native/flash_attn_nax.mm`) | Native 4x speedup | Not supported natively | Uses `MetalPerformancePrimitives` (`mpp::tensor_ops::matmul2d`) targeting M5 per-core Neural Accelerators and `MTLLanguageVersion4_0`. |
-| **Metal 4.0 NAX Prefill MoE** (`native/prefill_moe_nax.mm`) | Native 21–27 TFLOP/s | Not supported natively | Uses `MTLLanguageVersion4_0` + `mpp::tensor_ops::matmul2d` (`M >= 128`) unavailable on M1–M4 hardware. |
-| **Native 1-CB Decode & MTP** (`native/decode_runner.mm`, `native/mtp_draft_runner.mm`) | Compiles & runs (`B=1..4` MTP + batched) | Fails build / init without edits | `mtp_draft_runner.mm` hardcodes `MTLLanguageVersion4_0` even though its shaders are pure SIMT, and `decode_runner.mm` aborts init if `lib_nax` (`MTLLanguageVersion4_0`, used at `M >= 9`) fails to compile. |
-| **MLX + Metal 3.1 SIMT Fallback** (`fused.py`, `kernels.py`, `moe_kernels.py`, `mtp.py`) | Available | **Supported in code (untested on M1–M4)** | `kernels.py` and `moe_kernels.py` use standard Metal 3.1 (`simdgroup_bfloat8x8`, `moe_m1_experts`, `moe_grouped_tiles`) and all native `.dylib` loaders return `None` when `.dylib`s are absent. |
-| **NVIDIA CUDA / AMD ROCm / Intel / CPU-only** | — | Not supported | Engine depends on Apple Unified Memory, Metal, and `mlx`. |
+| **ANE Runtime & Prefill Offload** (`native/ane_runtime.{h,mm}`, `ane_prefill.{h,mm}`) | Hardware-verified (`2` ANE cores, `24/24` sessions) | Available on all Apple Silicon Macs (`--ane-mode auto`) | Adapted from [`paoloanzn/ane-native`](https://github.com/paoloanzn/ane-native); zero-copy `IOSurface` <-> `MTLBuffer`. `auto` stays GPU-only on M5 NAX and enables ANE `o_proj` offload on non-NAX Macs (`--ane-mode force` enables it on M5). |
+| **Native 1-CB Decode & MTP** (`native/decode_runner.mm`, `native/mtp_draft_runner.mm`) | Compiles & runs (`B=1..4` MTP + batched) | Supported with SIMT fallback | `decode_runner.mm` makes `lib_nax` optional and falls back to SIMT at `M >= 9`; `mtp_draft_runner.mm` targets `MTLLanguageVersion3_2` (SIMT). |
+| **Metal 4.0 NAX FlashAttention & Prefill MoE** (`flash_attn_nax.mm`, `prefill_moe_nax.mm`) | Native 4x–10x speedup (`prefill_chunk=1024` default) | Pure MLX + Metal 3.1 SIMT fallback | `flash_attn_nax` / `prefill_moe_nax` gracefully fall back to `kernels.py` / `moe_kernels.py` on non-NAX hardware. |
+| **NVIDIA CUDA / AMD ROCm / Intel / CPU-only** | — | Not supported | Depends on Apple Unified Memory, Metal, CoreML/ANE, and `mlx`. |
 
-> **Running on M1 / M2 / M3 / M4 today (untested):** If `inkling-mlx build` or `scripts/build_native.sh` fails on `< macOS 26` or non-M5 hardware, run **`inkling-mlx serve --skip-build --model ...`**. All four native loaders (`try_create_native_decode_runner`, `try_create_native_mtp_runner`, `_get_flash_attn_lib`, `_get_prefill_moe_lib`) return `None` when the `.dylib`s are absent or fail to init, falling back automatically to the pure MLX + Metal 3.1 SIMT kernels (`moe_m1_experts`, `moe_grouped_tiles`, `relative_attention_nax`). Because we do not have M1–M4 machines here, that fallback has not been benchmarked on M1–M4.
+### Latest `inkling-mac` Interleaved A/B Highlights (`Apple M5 Pro 64 GB`)
 
-### How to Fork / Adapt This Repo for Apple M1–M4 (or Other Chips)
-
-1. **Guard Metal 4.0 NAX in `src/inkling_mlx/native/decode_runner.mm`**:
-   - Wrap the `if (cfg->max_m >= 8)` NAX compilation block (`MTLLanguageVersion4_0` / `kMetal4NaxSource`) in `#if defined(__MAC_26_0)` and leave `ctx->lib_nax = nil` on failure instead of returning `nullptr` from init.
-   - Gate `use_nax_qkv` and `use_nax_head` (`M >= 9` paths) on `(ctx->lib_nax != nil)` instead of returning `-12`, so `M >= 9` dispatches fall through to the existing SIMT kernels in `decode_runner.mm`.
-2. **Lower `MTLLanguageVersion` in `src/inkling_mlx/native/mtp_draft_runner.mm`**:
-   - Change `opts.languageVersion = MTLLanguageVersion4_0` to `MTLLanguageVersion3_2` (or `MTLLanguageVersion3_1` on macOS 14). The MTP drafter kernels are pure SIMT / GEMV and contain no `mpp::tensor_ops` calls.
-3. **Make NAX prefill `.dylib`s optional in `scripts/build_native.sh` and `src/inkling_mlx/cli.py`**:
-   - Build only `libinkling_decode.dylib` and `libinkling_mtp_draft.dylib` when targeting M1–M4 or Xcode `< 26`. Python prefill already falls back to MLX `relative_attention_nax` (`kernels.py`) and `moe_grouped_tiles` / `mx.gather_qmm` (`moe_kernels.py`) when those two `.dylib`s are absent.
-4. **Re-tune and gate parity on target silicon**:
-   - Benchmark `MTLMathModeSafe` vs fast math and threadgroup widths (`128` vs `256`) on `Apple7`/`Apple8`/`Apple9` register files, and verify parity with `tests/test_engine.py` and `tests/test_decode_runner.py`.
-   - *(Note on `simdgroup_bfloat8x8`: supported on Metal 3.1+ / M1+ `Apple7` and newer, so `kernels.py` BF16 SIMD-group GEMMs work on M1–M4 under macOS 14+.)*
-5. **Porting to CUDA / ROCm / non-Apple accelerators**:
-   - Reuse the model spec and scheduler in [`model.py`](src/inkling_mlx/model.py), [`config.py`](src/inkling_mlx/config.py), [`mtp.py`](src/inkling_mlx/mtp.py), and [`parser.py`](src/inkling_mlx/parser.py) (3-loop 48-visit core with depth residuals & message gates, causal `ShortConv`, hybrid SWA + Toeplitz relative bias + query-dependent sinks, NVFP4 layers 0–19 / MXFP8 layers 20–23 MoE, built-in DSpark + MarkovHead MTP), replacing MLX + `.mm` Metal runners with CUDA Graphs, Triton, FlashAttention, and CUTLASS FP4/FP8 grouped GEMMs.
+- **Prefill Chunk Tuning (`prefill_chunk=1024` default vs `512` / `8192`)**:
+  - `S=4,096`: `3,768.9 ms` (`1,086.8 tok/s`) @ `chunk=512` -> **`3,217.8 ms` (`1,272.9 tok/s`, `+17.1%`)** @ `chunk=1024`
+  - `S=16,384` (vs old `serve.py` `8192` default): `34,529.9 ms` (`474.5 tok/s`, `33.02 GB`) @ `8192` -> **`20,598.7 ms` (`795.4 tok/s`, `20.25 GB`, `1.68x` faster & `-12.77 GB` peak RAM)** @ `1024` (`thermalState=1`)
+- **Logit & ANE Parity**:
+  - Baseline vs `inkling-mac`: **`KL = 3.600e-12`**, greedy token match (`68014 == 68014`), `max_top_diff = 1.717e-05`
+  - GPU vs GPU+ANE (`S=1024`, `--ane-mode force`): **`KL = 3.784e-04`**, greedy token match (`152743 == 152743`)
+- **Engine Decode (`thermalState=1`, `prefill_chunk=1024`)**: `B=1` MTP **`65.68 tok/s`** (`mtp_mean_acc=4.5`) vs `B=1` plain `31.45 tok/s`; `B=16` plain **`162.40 tok/s`** sum (`140.16` wall agg); `B=32` plain **`247.04 tok/s`** sum (`171.85` wall agg).
 
 ---
 
-## Included MLX Optimization Skill, Testing & License
+## Included MLX Optimization Skill, Attribution, Testing & License
 
-- **Skill:** [`skills/mlx-apple-silicon-inference/SKILL.md`](skills/mlx-apple-silicon-inference/SKILL.md) — reusable Apple Silicon MLX and Metal 4 optimization playbook covering roofline profiling, single-command-buffer runners, `MTLMathModeSafe`, MoE regime specialization, Metal 4 NAX kernels, zero-mask FlashAttention, GPU speculative acceptance, and macOS VM safety.
+- **Skill:** [`skills/mlx-apple-silicon-inference/SKILL.md`](skills/mlx-apple-silicon-inference/SKILL.md) — reusable Apple Silicon MLX and Metal 4 optimization playbook.
+- **Third-Party Attribution:** ANE private runtime, MIL compilation, `IOSurface` zero-copy sharing, and dynamic power-of-two scaling in [`src/inkling_mac/native/ane_runtime.{h,mm}`](src/inkling_mac/native/ane_runtime.mm), [`ane_prefill.{h,mm}`](src/inkling_mac/native/ane_prefill.mm), and [`src/inkling_mac/native_ane.py`](src/inkling_mac/native_ane.py) are adapted from [`https://github.com/paoloanzn/ane-native`](https://github.com/paoloanzn/ane-native) (Paolo Anzani; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 - **Testing:**
 
 ```bash
-PYTHONPATH=src python -m unittest tests/test_engine.py -v
-PYTHONPATH=src python tests/test_flash_attn.py
-PYTHONPATH=src python tests/test_prefill_moe.py
-PYTHONPATH=src python tests/test_mtp_draft.py
+PYTHONPATH=src:. .venv/bin/python -m unittest tests/test_engine.py tests/test_adapter.py tests/test_parser_tool_recovery.py tests/test_round2_fixes.py tests/test_ane_runtime.py -q
+PYTHONPATH=src .venv/bin/python tests/test_flash_attn.py
+PYTHONPATH=src .venv/bin/python tests/test_prefill_moe.py
+PYTHONPATH=src .venv/bin/python tests/test_mtp_draft.py
 ```
-
-`tests/test_engine.py`, `tests/test_flash_attn.py`, and `tests/test_prefill_moe.py` run on tiny synthetic models (`< 64 MB`) without downloading the 19.5 GB checkpoint. `tests/test_mtp_draft.py` verifies against local `mtp.safetensors` (`636 MB`) if present and skips cleanly otherwise.
 
 - **License:** Engine code is MIT ([`LICENSE`](LICENSE)). Upstream [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) weights remain licensed under **Apache 2.0** by Thinking Machines Lab, Inc.

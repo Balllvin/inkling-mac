@@ -1351,7 +1351,7 @@ MTPDraftRunner* mtp_draft_create(
 
         NSError* err = nil;
         MTLCompileOptions* opts = [MTLCompileOptions new];
-        opts.languageVersion = MTLLanguageVersion4_0;
+        opts.languageVersion = MTLLanguageVersion3_2;
         if (@available(macOS 15.0, *)) {
             opts.mathMode = MTLMathModeSafe;
         }
@@ -1359,7 +1359,7 @@ MTPDraftRunner* mtp_draft_create(
                                          options:opts
                                            error:&err];
         if (!r->lib) {
-            std::fprintf(stderr, "[mtp_draft] Metal 4.0 shader compile failed:\n%s\n",
+            std::fprintf(stderr, "[mtp_draft] Metal 3.2 shader compile failed:\n%s\n",
                          err ? [[err localizedDescription] UTF8String] : "unknown");
             delete r;
             return nullptr;

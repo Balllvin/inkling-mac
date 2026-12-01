@@ -9,7 +9,7 @@ from pathlib import Path
 
 import mlx.core as mx
 
-from inkling_mlx.model import apply_peft_lora_adapter
+from inkling_mac.model import apply_peft_lora_adapter
 
 
 class PeftAdapterTests(unittest.TestCase):

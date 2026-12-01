@@ -29,9 +29,9 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from inkling_mlx.kernels import fused_unsort_combine_sconv_resid
+from inkling_mac.kernels import fused_unsort_combine_sconv_resid
 
-LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mlx" / "native" / "libinkling_prefill_moe.dylib"
+LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mac" / "native" / "libinkling_prefill_moe.dylib"
 
 
 class MoeForwardArgs(ctypes.Structure):

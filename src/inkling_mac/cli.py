@@ -19,9 +19,9 @@ def build_native() -> None:
     ndir = native_dir()
     targets = [
         ("decode_runner.mm", "libinkling_decode.dylib", ["-Wall", "-Wextra", "-Wno-unused-parameter"]),
-        ("flash_attn_nax.mm", "libinkling_flash_attn.dylib", []),
+        ("flash_attn_nax.mm", "libinkling_flash_attn.dylib", ["-Wall", "-Wextra", "-Wno-unused-parameter"]),
         ("mtp_draft_runner.mm", "libinkling_mtp_draft.dylib", ["-Wall", "-Wextra", "-Wno-unused-parameter"]),
-        ("prefill_moe_nax.mm", "libinkling_prefill_moe.dylib", []),
+        ("prefill_moe_nax.mm", "libinkling_prefill_moe.dylib", ["-Wall", "-Wextra", "-Wno-unused-parameter"]),
     ]
     for src, out_name, extra in targets:
         cmd = [
@@ -45,6 +45,61 @@ def build_native() -> None:
         subprocess.run(cmd, check=True)
         print(f"[build] Built {ndir / out_name}", flush=True)
 
+    ane_obj = ndir / "ane_runtime.o"
+    ane_dylib = ndir / "libinkling_ane.dylib"
+    print("[build] Compiling libinkling_ane.dylib...", flush=True)
+    subprocess.run(
+        [
+            "clang++",
+            "-ObjC++",
+            "-std=c++20",
+            "-O3",
+            "-Wall",
+            "-Wextra",
+            "-Wno-unused-parameter",
+            "-fno-objc-arc",
+            "-fPIC",
+            "-c",
+            f"-I{ndir}",
+            str(ndir / "ane_runtime.mm"),
+            "-o",
+            str(ane_obj),
+        ],
+        check=True,
+    )
+    try:
+        subprocess.run(
+            [
+                "clang++",
+                "-ObjC++",
+                "-std=c++20",
+                "-O3",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-fobjc-arc",
+                "-shared",
+                "-fPIC",
+                f"-I{ndir}",
+                "-framework",
+                "Metal",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "IOSurface",
+                "-framework",
+                "CoreFoundation",
+                str(ndir / "ane_prefill.mm"),
+                str(ane_obj),
+                "-o",
+                str(ane_dylib),
+            ],
+            check=True,
+        )
+    finally:
+        ane_obj.unlink(missing_ok=True)
+    print(f"[build] Built {ane_dylib}", flush=True)
+
 
 def ensure_native_built() -> None:
     ndir = native_dir()
@@ -53,6 +108,7 @@ def ensure_native_built() -> None:
         "libinkling_flash_attn.dylib",
         "libinkling_mtp_draft.dylib",
         "libinkling_prefill_moe.dylib",
+        "libinkling_ane.dylib",
     ]
     if any(not (ndir / name).is_file() for name in libs):
         build_native()
@@ -102,10 +158,10 @@ def download_model(repo_id: str, local_dir: str | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="inkling-mlx")
+    ap = argparse.ArgumentParser(prog="inkling-mac")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("build", help="Compile native Metal 4 libraries")
+    sub.add_parser("build", help="Compile native Metal 4 and ANE libraries")
 
     dl = sub.add_parser("download", help="Download Inkling 2 Mini weights from Hugging Face")
     dl.add_argument("--repo", default=DEFAULT_HF_REPO)

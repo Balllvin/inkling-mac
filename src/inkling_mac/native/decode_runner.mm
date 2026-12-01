@@ -10681,26 +10681,34 @@ InklingCtx* inkling_ctx_create(const InklingModelConfig* cfg) {
             NSString* nax_src = [NSString stringWithUTF8String:kMetal4NaxSource];
             ctx->lib_nax = [ctx->device newLibraryWithSource:nax_src options:nax_opts error:&nax_err];
             if (!ctx->lib_nax) {
-                fprintf(stderr, "[inkling_decode] ERROR: Metal 4.0 NAX library compile failed:\n%s\n",
+                fprintf(stderr, "[inkling_decode] WARNING: Metal 4.0 NAX unavailable, using SIMT fallback: %s\n",
                         nax_err ? nax_err.localizedDescription.UTF8String : "unknown");
-                delete ctx;
-                return nullptr;
-            }
-            ctx->pso_nax_qkv_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_16x64");
-            ctx->pso_nax_qkv_32x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_32x64");
-            ctx->pso_nax_qkv_64x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_64x64");
-            ctx->pso_nax_qkv_64x32 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_64x32");
-            ctx->pso_nax_argmax_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_head_argmax_p1_16x64");
-            ctx->pso_nax_msg_fg_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_16x64");
-            ctx->pso_nax_msg_fg_32x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_32x64");
-            ctx->pso_nax_msg_fg_64x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_64x64");
-            ctx->pso_nax_router_16x32 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_router_16x32");
-            if (!ctx->pso_nax_qkv_16x64 || !ctx->pso_nax_qkv_32x64 || !ctx->pso_nax_qkv_64x64 ||
-                !ctx->pso_nax_qkv_64x32 || !ctx->pso_nax_argmax_16x64 ||
-                !ctx->pso_nax_msg_fg_16x64 || !ctx->pso_nax_msg_fg_32x64 || !ctx->pso_nax_msg_fg_64x64 ||
-                !ctx->pso_nax_router_16x32) {
-                delete ctx;
-                return nullptr;
+            } else {
+                ctx->pso_nax_qkv_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_16x64");
+                ctx->pso_nax_qkv_32x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_32x64");
+                ctx->pso_nax_qkv_64x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_64x64");
+                ctx->pso_nax_qkv_64x32 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_qkv_bf16_64x32");
+                ctx->pso_nax_argmax_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_head_argmax_p1_16x64");
+                ctx->pso_nax_msg_fg_16x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_16x64");
+                ctx->pso_nax_msg_fg_32x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_32x64");
+                ctx->pso_nax_msg_fg_64x64 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_msg_fg_64x64");
+                ctx->pso_nax_router_16x32 = make_pso(ctx->device, ctx->lib_nax, @"inkling_nax_router_16x32");
+                if (!ctx->pso_nax_qkv_16x64 || !ctx->pso_nax_qkv_32x64 || !ctx->pso_nax_qkv_64x64 ||
+                    !ctx->pso_nax_qkv_64x32 || !ctx->pso_nax_argmax_16x64 ||
+                    !ctx->pso_nax_msg_fg_16x64 || !ctx->pso_nax_msg_fg_32x64 || !ctx->pso_nax_msg_fg_64x64 ||
+                    !ctx->pso_nax_router_16x32) {
+                    fprintf(stderr, "[inkling_decode] WARNING: Metal 4.0 NAX PSO incomplete, using SIMT fallback\n");
+                    ctx->lib_nax = nil;
+                    ctx->pso_nax_qkv_16x64 = nil;
+                    ctx->pso_nax_qkv_32x64 = nil;
+                    ctx->pso_nax_qkv_64x64 = nil;
+                    ctx->pso_nax_qkv_64x32 = nil;
+                    ctx->pso_nax_argmax_16x64 = nil;
+                    ctx->pso_nax_msg_fg_16x64 = nil;
+                    ctx->pso_nax_msg_fg_32x64 = nil;
+                    ctx->pso_nax_msg_fg_64x64 = nil;
+                    ctx->pso_nax_router_16x32 = nil;
+                }
             }
         }
 
@@ -12254,15 +12262,13 @@ int inkling_ctx_step_batched(
             if (ensure_part_buf(ctx, sz_meta, sz_meta, sz_acc) != 0) return -9;
         }
 
-        const bool use_nax_qkv   = (B >= 9);
-        const bool use_nax_head  = (B >= 9);
+        const bool use_nax_qkv   = (B >= 9) && (ctx->lib_nax != nil);
+        const bool use_nax_head  = (B >= 9) && (ctx->lib_nax != nil);
         const bool use_nax_msg_b = (B >= 16) && (ctx->lib_nax != nil);
         const bool use_nax_rt_b  = (B >= 9) && (ctx->lib_nax != nil);
         const bool use_batch_msg = (B >= 16);
         const bool use_batch_rt  = (B >= 16 && E >= 32);
         const bool use_moe_tiles = (B >= 3);
-        const bool use_nax_req   = use_nax_qkv || use_nax_head;
-        if (use_nax_req && !ctx->lib_nax) return -12;
 
         id<MTLComputePipelineState> pso_nax_qkv    = nil;
         id<MTLComputePipelineState> pso_nax_o      = nil;

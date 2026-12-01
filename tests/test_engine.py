@@ -12,20 +12,20 @@ from http.server import ThreadingHTTPServer
 
 import mlx.core as mx
 
-from inkling_mlx.config import LoopConfig, TextConfig
-from inkling_mlx.engine import (
+from inkling_mac.config import LoopConfig, TextConfig
+from inkling_mac.engine import (
     GenRequest,
     InklingEngine,
 )
-from inkling_mlx.model import LanguageModel
-from inkling_mlx.parser import (
+from inkling_mac.model import LanguageModel
+from inkling_mac.parser import (
     InklingStreamParser,
     RequestError,
     normalize_messages,
     parse_complete_output,
     resolve_reasoning_effort,
 )
-from inkling_mlx.serve import make_handler
+from inkling_mac.serve import make_handler
 
 
 class _FakeTokenizer:
@@ -163,7 +163,7 @@ class TestInklingEngine(unittest.TestCase):
 
         engine = InklingEngine(model, _SplitUtf8Tok(), max_batch=2, prefill_chunk=16, prefix_cache_gb=0.0)
         try:
-            import inkling_mlx.engine as eng_mod
+            import inkling_mac.engine as eng_mod
 
             seq_tokens = iter([1, 2, 3, 200006])
             orig_sample = eng_mod.sample_token
@@ -323,7 +323,7 @@ class TestInklingEngine(unittest.TestCase):
             loop_config=LoopConfig(core_start=1, core_end=3, num_passes=3, gate_rank=16),
         )
         mx.random.seed(123)
-        from inkling_mlx.model import QuantizedExpertLinear
+        from inkling_mac.model import QuantizedExpertLinear
 
         model = LanguageModel(cfg)
         rbf = lambda shp, sc=0.05: (mx.random.normal(shp) * sc).astype(mx.bfloat16)
@@ -429,7 +429,7 @@ class TestInklingEngine(unittest.TestCase):
             nat_res = run_workload(False)
             mlx_res = run_workload(True)
             self.assertEqual(nat_res, mlx_res)
-            from inkling_mlx.native_decode import try_create_native_decode_runner
+            from inkling_mac.native_decode import try_create_native_decode_runner
 
             runner = try_create_native_decode_runner(model, max_m=12)
             self.assertIsNotNone(runner)
@@ -462,7 +462,7 @@ class TestInklingEngine(unittest.TestCase):
 
     def _build_synthetic_mtp_drafter(self, model: LanguageModel):
         from mlx.utils import tree_map
-        from inkling_mlx.mtp import InklingMTPDrafter, MTPConfig
+        from inkling_mac.mtp import InklingMTPDrafter, MTPConfig
 
         mcfg = MTPConfig(
             hidden_size=256,
@@ -570,8 +570,8 @@ class TestInklingEngine(unittest.TestCase):
                 return r.result
 
             def _burst_plain_refs(prompt_list: list[tuple[list[int], int]]) -> list[list[int]]:
-                from inkling_mlx.engine import ActiveSeq
-                from inkling_mlx.parser import InklingStreamParser
+                from inkling_mac.engine import ActiveSeq
+                from inkling_mac.parser import InklingStreamParser
 
                 aseqs = [
                     ActiveSeq(

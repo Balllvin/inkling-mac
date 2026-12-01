@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import queue
+import select
 import signal
+import socket
 import sys
 import threading
 import time
@@ -78,6 +80,21 @@ def _format_non_stream_response(
     }
 
 
+def _is_socket_errored(conn: Any) -> bool:
+    """Return True if the client TCP socket has encountered a connection error/reset."""
+    try:
+        if conn.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+            return True
+        fd = conn.fileno()
+        if fd < 0:
+            return True
+        poller = select.poll()
+        poller.register(fd, select.POLLERR)
+        return any(ev & select.POLLERR for _, ev in poller.poll(0))
+    except Exception:
+        return False
+
+
 def make_handler(
     engine: InklingEngine,
     *,
@@ -85,7 +102,13 @@ def make_handler(
     model_path: Path | None = None,
     adapter_id: str | None = None,
     activity_cb: Any = None,
+    max_completion_tokens: int | None = None,
+    default_reasoning_effort: float = 0.9,
 ):
+    if max_completion_tokens is not None and max_completion_tokens <= 0:
+        raise ValueError("max_completion_tokens must be > 0")
+    if not (0.0 < default_reasoning_effort <= 1.0):
+        raise ValueError("default_reasoning_effort must be in (0.0, 1.0]")
     allowed_models = _allowed_model_names(model_id, model_path)
     if adapter_id:
         allowed_models.add(adapter_id)
@@ -185,6 +208,7 @@ def make_handler(
                         "loops": False,
                         "batching": True,
                         "contextWindow": engine.max_context,
+                        "ane": getattr(engine, "ane_info", {"available": False}),
                     },
                 )
                 return
@@ -207,7 +231,7 @@ def make_handler(
 
                 messages = normalize_messages(body.get("messages"))
                 tools = normalize_tools(body.get("tools"))
-                effort = resolve_reasoning_effort(body)
+                effort = resolve_reasoning_effort(body, default=default_reasoning_effort)
                 prompt_ids = render_prompt_ids(engine.tokenizer, messages, tools, effort)
                 if len(prompt_ids) >= engine.max_context:
                     raise RequestError(
@@ -220,6 +244,8 @@ def make_handler(
                     max_tokens = int(raw_max if raw_max is not None else 32768)
                 except (TypeError, ValueError) as exc:
                     raise RequestError(400, f"invalid max_tokens: {raw_max!r}") from exc
+                if max_completion_tokens is not None:
+                    max_tokens = min(max_tokens, max_completion_tokens)
                 max_tokens = max(1, min(max_tokens, engine.max_context - len(prompt_ids)))
 
                 raw_temp = body.get("temperature", 0.0)
@@ -257,31 +283,46 @@ def make_handler(
             created = int(time.time())
 
             if not stream:
-                gen_req.done_event.wait()
-                res = gen_req.result
-                if "error" in res:
-                    self._send_json(500, {"error": {"message": res["error"], "type": "server_error"}})
-                    return
-                self._send_json(200, _format_non_stream_response(resp_id, created, resp_model, res))
+                completed = False
+                try:
+                    while not gen_req.done_event.wait(timeout=0.5):
+                        if _is_socket_errored(self.connection):
+                            gen_req.cancelled.set()
+                            return
+                    res = gen_req.result
+                    if "error" in res:
+                        self._send_json(500, {"error": {"message": res["error"], "type": "server_error"}})
+                    else:
+                        self._send_json(200, _format_non_stream_response(resp_id, created, resp_model, res))
+                    completed = True
+                except (BrokenPipeError, ConnectionResetError):
+                    gen_req.cancelled.set()
+                finally:
+                    if not completed:
+                        gen_req.cancelled.set()
                 return
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "close")
-            self.send_header("X-Accel-Buffering", "no")
-            self.end_headers()
-            self.close_connection = True
-
+            completed = False
             sent_role = False
             assert stream_q is not None
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                self.close_connection = True
+
                 while True:
                     if activity_cb is not None:
                         activity_cb()
                     try:
                         kind, payload = stream_q.get(timeout=0.5)
                     except queue.Empty:
+                        if _is_socket_errored(self.connection):
+                            gen_req.cancelled.set()
+                            break
                         continue
                     if kind == "delta":
                         delta = dict(payload)
@@ -310,15 +351,20 @@ def make_handler(
                         self.wfile.write(f"data: {json.dumps(tail, ensure_ascii=False)}\n\n".encode("utf-8"))
                         self.wfile.write(b"data: [DONE]\n\n")
                         self.wfile.flush()
+                        completed = True
                         break
                     elif kind == "error":
                         err = {"error": {"message": str(payload), "type": "server_error"}}
                         self.wfile.write(f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode("utf-8"))
                         self.wfile.write(b"data: [DONE]\n\n")
                         self.wfile.flush()
+                        completed = True
                         break
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                gen_req.cancelled.set()
+            finally:
+                if not completed:
+                    gen_req.cancelled.set()
 
     return InklingHandler
 
@@ -328,7 +374,7 @@ def warmup_engine(engine: InklingEngine) -> None:
     pad_id = getattr(engine.tokenizer, "eos_token_id", None)
     if not isinstance(pad_id, int):
         pad_id = 0
-    for n in (4, 32):
+    for n in (4, 32, 128):
         req = GenRequest(
             prompt_ids=[pad_id] * n,
             max_tokens=2,
@@ -370,15 +416,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8095)
     p.add_argument("--max-batch", type=int, default=64)
-    p.add_argument("--prefill-chunk", type=int, default=8192)
+    p.add_argument("--prefill-chunk", type=int, default=1024)
     p.add_argument("--prefix-cache-gb", type=float, default=4.0)
     p.add_argument("--cache-limit-gb", type=float, default=4.0)
     p.add_argument("--max-context", type=int, default=262144)
+    p.add_argument(
+        "--max-completion-tokens",
+        type=int,
+        default=None,
+        help="Optional per-turn completion token cap (clamps incoming max_tokens/max_completion_tokens)",
+    )
+    p.add_argument(
+        "--default-reasoning-effort",
+        type=float,
+        default=0.9,
+        help="Default reasoning effort in (0.0, 1.0] when omitted by request (default: 0.9)",
+    )
     p.add_argument("--no-mtp", action="store_true", help="Disable built-in MTP speculative drafter")
+    p.add_argument("--no-ane", action="store_true", help="Disable Apple Neural Engine runtime")
+    p.add_argument("--ane-mode", choices=["auto", "force", "off"], default="auto", help="ANE offload mode (auto enables on non-NAX Macs, force enables split-token o_proj on all Macs)")
     p.add_argument("--spec-draft-k", type=int, default=0, help="Draft depth 1..7, or 0 for adaptive 3..7")
     p.add_argument("--idle-exit", type=int, default=0)
     p.add_argument("--no-warmup", action="store_true")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.max_completion_tokens is not None and args.max_completion_tokens <= 0:
+        p.error("--max-completion-tokens must be > 0")
+    if not (0.0 < args.default_reasoning_effort <= 1.0):
+        p.error("--default-reasoning-effort must be in (0.0, 1.0]")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -404,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
                 flush=True,
             )
 
+    ane_mode = "off" if args.no_ane else args.ane_mode
     engine = InklingEngine(
         model,
         tokenizer,
@@ -413,7 +479,9 @@ def main(argv: list[str] | None = None) -> int:
         max_context=args.max_context,
         drafter=drafter,
         spec_draft_k=args.spec_draft_k,
+        ane_mode=ane_mode,
     )
+    print(f"[inkling] ANE status: {engine.ane_info}", flush=True)
     if not args.no_warmup:
         tw = time.perf_counter()
         warmup_engine(engine)
@@ -431,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
         model_path=model_path,
         adapter_id=args.adapter,
         activity_cb=_on_activity,
+        max_completion_tokens=args.max_completion_tokens,
+        default_reasoning_effort=args.default_reasoning_effort,
     )
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((args.host, args.port), handler_cls)

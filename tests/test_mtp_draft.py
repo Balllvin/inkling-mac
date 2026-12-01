@@ -22,8 +22,8 @@ _SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRC_ROOT))
 
-from inkling_mlx.kernels import head_logits
-from inkling_mlx.mtp import (
+from inkling_mac.kernels import head_logits
+from inkling_mac.mtp import (
     InklingMTPDrafter,
     MTPConfig,
     clone_draft_cache,
@@ -172,7 +172,7 @@ class NativeMTPDrafter:
 
     def __init__(self, drafter: InklingMTPDrafter, lib_path: Path | None = None):
         if lib_path is None:
-            lib_path = Path(__file__).resolve().parents[1] / "src" / "inkling_mlx" / "native" / "libinkling_mtp_draft.dylib"
+            lib_path = Path(__file__).resolve().parents[1] / "src" / "inkling_mac" / "native" / "libinkling_mtp_draft.dylib"
         self.lib = ctypes.CDLL(str(lib_path))
         self.lib.mtp_draft_create.argtypes = [
             ctypes.POINTER(MTPDraftConfig),
@@ -628,7 +628,7 @@ def main() -> None:
     env_dir = os.environ.get("INKLING_MODEL_DIR")
     model_dir = Path(env_dir).expanduser() if env_dir else (Path.home() / "models" / "Inkling-2-Mini")
     if not (model_dir / "mtp.safetensors").is_file():
-        print(f"[skip] mtp.safetensors not found under {model_dir}; run inkling-mlx download first.")
+        print(f"[skip] mtp.safetensors not found under {model_dir}; run inkling-mac download first.")
         return
     print(f"[setup] Loading MTP config & mtp.safetensors (636 MB) from {model_dir}...")
     cfg = MTPConfig.from_model_dir(model_dir)

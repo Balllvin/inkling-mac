@@ -42,14 +42,14 @@ from mlx_vlm.models.cache import (
     RotatingKVCache,
 )
 
-from inkling_mlx import fused, moe_kernels
-from inkling_mlx.config import LoopConfig, TextConfig
-from inkling_mlx.model import (
+from inkling_mac import fused, moe_kernels
+from inkling_mac.config import LoopConfig, TextConfig
+from inkling_mac.model import (
     GrowingKVCache,
     LanguageModel,
     QuantizedExpertLinear,
 )
-from inkling_mlx.mtp import (
+from inkling_mac.mtp import (
     InklingMTPDrafter,
     MTPConfig,
     _target_probs,
@@ -58,7 +58,7 @@ from inkling_mlx.mtp import (
     snapshot_rotating_kv,
 )
 
-LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mlx" / "native" / "libinkling_decode.dylib"
+LIB_PATH = Path(__file__).resolve().parents[1] / "src" / "inkling_mac" / "native" / "libinkling_decode.dylib"
 
 
 class InklingModelConfig(ctypes.Structure):
@@ -3449,7 +3449,7 @@ def test_unified_mtp_step(lib: ctypes.CDLL, lm: LanguageModel) -> None:
         for li, (dlay, dc_entry) in enumerate(zip(drafter.layers, pd_s)):
             dx, dres = dlay(dx, dres, drafter._mix(py_hidden, li, dlay.dflare_norm), dc_entry)
         dx = drafter.norm(dx.astype(mx.float32) + dres.astype(mx.float32)).astype(emb.dtype)[:, 1 : k_d + 1]
-        from inkling_mlx.model import head_logits as _hl
+        from inkling_mac.model import head_logits as _hl
         base = _hl(dx.reshape(k_d, -1), lm.lm_head.weight).astype(emb.dtype)
         f_rnn = drafter._mix(py_hidden[:, -1:], -1, drafter.markov_head.dflare_norm)
         dctx = drafter.markov_head.context(dx, f_rnn)
