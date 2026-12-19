@@ -299,3 +299,4 @@ PYTHONPATH=src python tests/test_mtp_draft.py
 `tests/test_engine.py`, `tests/test_flash_attn.py`, and `tests/test_prefill_moe.py` run on tiny synthetic models (`< 64 MB`) without downloading the 19.5 GB checkpoint. `tests/test_mtp_draft.py` verifies against local `mtp.safetensors` (`636 MB`) if present and skips cleanly otherwise.
 
 - **License:** Engine code is MIT ([`LICENSE`](LICENSE)). Upstream [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) weights remain licensed under **Apache 2.0** by Thinking Machines Lab, Inc.
+- **Additional license:** [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE-MITNC) ([source](https://github.com/the-shop/mitnc)).
